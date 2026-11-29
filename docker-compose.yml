@@ -1,0 +1,94 @@
+services:
+  broker:
+    image: apache/kafka:4.4.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@broker:29093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_LISTENERS: CONTROLLER://:29093,INTERNAL://:9092,EXTERNAL://:19092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://broker:9092,EXTERNAL://localhost:19092
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+    ports:
+      - "19092:19092"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 18
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: trades
+      POSTGRES_USER: trades
+      POSTGRES_PASSWORD: trades_demo
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trades -d trades"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  stream:
+    build: .
+    command: ["python", "app.py", "stream"]
+    environment: &app_env
+      KAFKA_BOOTSTRAP: broker:9092
+      DATABASE_URL: postgresql://trades:trades_demo@db:5432/trades
+      TOPIC: spot-agg-trades
+      SYMBOL: ETHUSDT
+      BINANCE_REST_URL: https://api.binance.com
+    depends_on:
+      broker:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+  collector:
+    build: .
+    command: ["python", "app.py", "collect"]
+    environment: *app_env
+    depends_on:
+      broker:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+  adminer:
+    image: adminer:4
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    profiles: ["ui"]
+  producer:
+    build: .
+    command: ["python", "app.py", "produce-demo"]
+    environment: *app_env
+    depends_on:
+      broker:
+        condition: service_healthy
+    profiles: ["demo"]
+  batch:
+    build: .
+    command: ["python", "app.py", "batch"]
+    environment: *app_env
+    depends_on:
+      db:
+        condition: service_healthy
+    profiles: ["job"]
+volumes:
+  kafka_data:
+  postgres_data:
